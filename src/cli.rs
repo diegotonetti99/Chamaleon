@@ -34,7 +34,7 @@ video, and all times are from the start of its first file.
   --encoder hevc_vaapi|h264_vaapi|libx264|libx265
                       (default: the first one that works)
   --quality N         0 to 51, lower is better (default 22)
-  --denoise           filters the noise (slower)
+  --denoise           filters the noise (slower for a 360 video)
   --no-seam-flow      does not align near objects at the seam (faster)
   -y                  replaces an output that exists";
 

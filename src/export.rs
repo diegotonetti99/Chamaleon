@@ -129,11 +129,21 @@ fn run(source: &Source, settings: &Settings, part: &Path, fast_start: bool, prog
             (source.fit_width(most), (*width, *height), Some(camera))
         }
     };
-    // The noise filter needs the panoramas. Without it, the GPU makes the flat pictures directly from the lenses.
+    // The GPU makes the flat pictures directly from the lenses.
     let direct = match (&source.insv, camera) {
-        (Some(insv), Some(camera)) if !settings.denoise => Direct::new(insv, width, size, camera)
+        (Some(insv), Some(camera)) => Direct::new(insv, width, size, camera)
             .inspect_err(|why| eprintln!("a slower way, through a panorama: {why:#}"))
             .ok(),
+        _ => None,
+    };
+    // The noise filter compares each picture with its neighbours in time, thus it also works on the flat pictures: they
+    // have a lot fewer pixels than the panoramas.
+    let mut denoiser = match &source.insv {
+        Some(insv) if settings.denoise => {
+            let set = insv.stitcher.trailer.denoise_settings(source.probe.width, source.probe.fps);
+            let (w, h) = if direct.is_some() { size } else { (width, width / 2) };
+            Some(Denoiser::with_settings(w, h, set)?)
+        }
         _ => None,
     };
     let mut remap = camera.filter(|_| direct.is_none()).map(|camera| Reframe::new(camera, width, size));
@@ -149,47 +159,31 @@ fn run(source: &Source, settings: &Settings, part: &Path, fast_start: bool, prog
         fast_start,
         output: part,
     })?;
-    // The panoramas, and their buffers on the way back.
-    let (pano_tx, panoramas) = bounded::<Vec<u8>>(2);
+    // The pictures from the stitch, and their buffers on the way back. Then the same for the ones without noise.
+    let (made_tx, made_rx) = bounded::<Vec<u8>>(2);
     let (free_tx, free) = unbounded::<Vec<u8>>();
     let spare = || free.try_recv().unwrap_or_default();
+    let (clean_tx, clean_rx) = bounded::<Vec<u8>>(2);
+    let (used_tx, used) = unbounded::<Vec<u8>>();
 
     std::thread::scope(|scope| {
-        let writer = scope.spawn(|| -> Result<usize> {
-            let panoramas = panoramas;
-            let free_tx = free_tx;
-            let mut denoiser = match &source.insv {
-                Some(insv) if settings.denoise => {
-                    let set = insv.stitcher.trailer.denoise_settings(source.probe.width, source.probe.fps);
-                    Some(Denoiser::with_settings(width, width / 2, set)?)
-                }
-                _ => None,
-            };
+        let (to_write, back, filter) = match &mut denoiser {
+            None => (made_rx, free_tx, None),
+            Some(denoiser) => {
+                let filter = scope.spawn(move || denoise(denoiser, made_rx, &free_tx, &clean_tx, &used));
+                (clean_rx, used_tx, Some(filter))
+            }
+        };
+        let writer = scope.spawn(move || -> Result<usize> {
             let mut count = 0;
-            let mut write = |frame: &[u8]| -> Result<()> {
+            for frame in to_write {
                 match &mut remap {
-                    Some(remap) => encoder.write(remap.make(settings.first + count, frame))?,
-                    None => encoder.write(frame)?,
+                    Some(remap) => encoder.write(remap.make(settings.first + count, &frame))?,
+                    None => encoder.write(&frame)?,
                 }
                 count += 1;
                 progress.done.store(count, Ordering::Relaxed);
-                Ok(())
-            };
-            for pano in panoramas {
-                match &mut denoiser {
-                    Some(denoiser) => {
-                        if let Some(clean) = denoiser.step(Some(&pano))? {
-                            write(&clean)?;
-                        }
-                    }
-                    None => write(&pano)?,
-                }
-                free_tx.send(pano).ok();
-            }
-            if let Some(denoiser) = &mut denoiser {
-                while let Some(clean) = denoiser.step(None)? {
-                    write(&clean)?;
-                }
+                back.send(frame).ok();
             }
             if !progress.cancelled() {
                 encoder.finish()?;
@@ -197,12 +191,15 @@ fn run(source: &Source, settings: &Settings, part: &Path, fast_start: bool, prog
             Ok(count)
         });
         let made = match &source.insv {
-            Some(insv) => stitch(source, insv, settings, width, direct, &spare, pano_tx, progress),
-            None => read(source, settings, width, &spare, pano_tx, progress),
+            Some(insv) => stitch(source, insv, settings, width, direct, &spare, made_tx, progress),
+            None => read(source, settings, width, &spare, made_tx, progress),
         };
         let written = writer.join().map_err(|_| anyhow!("the encoder thread stopped"))?;
         // An error of the writer closes the channel, thus it is the cause.
         let written = written?;
+        if let Some(filter) = filter {
+            filter.join().map_err(|_| anyhow!("the noise filter stopped"))??;
+        }
         made?;
         if progress.cancelled() {
             return Ok(false);
@@ -216,6 +213,30 @@ fn run(source: &Source, settings: &Settings, part: &Path, fast_start: bool, prog
         }
         Ok(true)
     })
+}
+
+/// Filters the noise of all pictures. Each one needs the three after it.
+fn denoise(
+    denoiser: &mut Denoiser,
+    pictures: Receiver<Vec<u8>>,
+    back: &Sender<Vec<u8>>,
+    out: &Sender<Vec<u8>>,
+    used: &Receiver<Vec<u8>>,
+) -> Result<()> {
+    for picture in pictures {
+        let mut clean = used.try_recv().unwrap_or_default();
+        let ready = denoiser.push(&picture, &mut clean)?;
+        back.send(picture).ok();
+        if ready && out.send(clean).is_err() {
+            return Ok(());
+        }
+    }
+    loop {
+        let mut clean = used.try_recv().unwrap_or_default();
+        if !denoiser.finish(&mut clean)? || out.send(clean).is_err() {
+            return Ok(());
+        }
+    }
 }
 
 /// The flat pictures of a camera that can move, from equirectangular frames.
@@ -526,6 +547,25 @@ mod tests {
         assert!(shows(49.0, 60.0) && !shows(35.0, 60.0));
     }
 
+    #[test]
+    fn the_noise_filter_gives_each_picture_once_and_in_order() {
+        const COUNT: usize = 9;
+        for ready in [COUNT, 2, 0] {
+            let mut denoiser = Denoiser::new(64, 64, 1.0).unwrap();
+            let (pictures, input) = unbounded();
+            let (back, returned) = unbounded();
+            let (out, clean) = unbounded();
+            // Steps that are too large for the filter to mix them.
+            (0..ready).for_each(|i| pictures.send(vec![i as u8 * 28; frame_bytes(64, 64)]).unwrap());
+            drop(pictures);
+            denoise(&mut denoiser, input, &back, &out, &unbounded().1).unwrap();
+            drop((back, out));
+            let first: Vec<u8> = clean.iter().map(|p| p[0]).collect();
+            assert_eq!(first, (0..ready).map(|i| i as u8 * 28).collect::<Vec<_>>());
+            assert_eq!(returned.iter().count(), ready);
+        }
+    }
+
     /// Needs ffmpeg with libx264.
     #[test]
     fn exports_a_flat_part_and_cancels_without_a_trace() {
@@ -559,6 +599,36 @@ mod tests {
         let made = crate::media::probe(&output).unwrap();
         assert_eq!((made.width, made.height, made.frames), (320, 180, 20));
         assert!(export(&source, &settings, &input, &Progress::default()).is_err(), "never replaces the input");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Needs a recording: CHAMALEON_TEST_FILE=VID.insv cargo test --release -- --include-ignored
+    #[test]
+    #[ignore]
+    fn cancels_while_the_noise_filter_works() {
+        let source = Source::open(Path::new(&std::env::var("CHAMALEON_TEST_FILE").unwrap()), false).unwrap();
+        let folder = std::env::temp_dir().join(format!("chamaleon-cancel-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = Settings {
+            output: Output::Flat { width: 1280, height: 720, camera: View::default().into() },
+            first: 0,
+            count: 3000,
+            stabilization: Stabilization::Off,
+            seam_flow: true,
+            denoise: true,
+            encoder: Encoder::X264,
+            quality: 30,
+        };
+        let progress = Progress::default();
+        std::thread::scope(|scope| {
+            let work = scope.spawn(|| export(&source, &settings, &folder.join("out.mp4"), &progress));
+            while progress.done.load(Ordering::Relaxed) < 20 && !work.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            progress.cancel.store(true, Ordering::Relaxed);
+            assert!(!work.join().unwrap().unwrap());
+        });
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -646,7 +646,7 @@ impl App {
             ui.checkbox(&mut self.seam_flow, "Align the seam")
                 .on_hover_text("Removes double edges of near objects where the two lenses meet. Slower");
             ui.checkbox(&mut self.denoise, "Reduce noise")
-                .on_hover_text("For dark scenes. Only in the export, not in the preview. Slower");
+                .on_hover_text("For dark scenes. Only in the export, not in the preview. Slower for a 360 video");
         }
 
         ui.add_space(10.0);

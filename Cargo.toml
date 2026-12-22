@@ -2,6 +2,7 @@
 name = "chamaleon"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 license = "GPL-3.0-or-later"
 description = "A small 360 video editor: stitches Insta360 .insv files and exports flat views"
 
