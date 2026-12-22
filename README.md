@@ -73,11 +73,19 @@ Export of a 5.7K recording at 30 fps on a Radeon RX 6600 with 12 threads, in fra
 | `src/render.rs`, `src/shader.glsl` | The preview on the GPU: stitch, view and colours in one pass |
 | `src/app.rs`, `src/cli.rs` | The window and the command line |
 
-The lens model, the stabilization and the seam come from
-[insta360-stitch](https://github.com/rgryta/insta360-stitch) (MIT or Apache-2.0), with a flat view for the GPU
-stitch (see [vendor/README.md](vendor/README.md)). The preview follows ideas of
-[Venturi](https://github.com/VenturiVideo/Venturi).
+## Credits
+
+- [insta360-stitch](https://github.com/rgryta/insta360-stitch) by Radosław Gryta (MIT or Apache-2.0) is the core: it
+  reads the `.insv` data, and does the lens model, the stabilization, the seam, the colour matching, the noise filter
+  and the GPU stitch. `vendor/` has a copy with a flat view for the GPU stitch: see
+  [vendor/README.md](vendor/README.md). Its seam alignment has parts of [OpenCV](https://opencv.org): see
+  [NOTICE](vendor/insta360-stitch/NOTICE).
+- [Venturi](https://github.com/VenturiVideo/Venturi) (GPL-3.0-or-later) gave ideas for the preview and its performance.
+- [FFmpeg](https://ffmpeg.org) decodes and encodes, as a separate program.
 
 ## Licence
 
-GPL-3.0-or-later. Insta360 is a trademark of Arashi Vision Inc.; this project has no relation to it.
+Copyright (C) 2026 Diego Tonetti
+
+[GPL-3.0-or-later](LICENSE). The code in `vendor/` keeps its own licences. Insta360 is a trademark of Arashi Vision Inc.;
+this project has no relation to it.
