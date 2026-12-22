@@ -1,0 +1,27 @@
+[package]
+name = "chamaleon"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "A small 360 video editor: stitches Insta360 .insv files and exports flat views"
+
+[dependencies]
+anyhow = "1.0.105"
+crossbeam-channel = "0.5.17"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+# The current upstream code with a flat output for the GPU stitch: see vendor/README.md.
+insta360-stitch = { path = "vendor/insta360-stitch", features = ["gpu"] }
+libc = "0.2"
+libloading = "0.9.1"
+rayon = "1.12.0"
+rfd = "0.18.0"
+serde_json = "1.0.157"
+
+[profile.release]
+lto = "thin"
+
+# Pixel loops are unusable without optimisation, also in debug builds.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

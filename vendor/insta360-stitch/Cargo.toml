@@ -1,0 +1,24 @@
+# From crates/insta360-stitch/Cargo.toml of the repository, without the features that chamaleon does not use
+# (wind-filter and seam-model: neural networks). See ../README.md.
+[package]
+name = "insta360-stitch"
+description = "Stitches Insta360 dual-fisheye photos and videos into equirectangular panoramas"
+version = "0.0.4"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rgryta/insta360-stitch"
+publish = false
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon"]
+gpu = ["dep:wgpu", "dep:pollster"]
+
+[dependencies]
+rayon = { version = "1", optional = true }
+wgpu = { version = "30", optional = true, default-features = false, features = ["std", "dx12", "metal", "vulkan", "wgsl"] }
+pollster = { version = "1", optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
